@@ -13,7 +13,7 @@
 - Validate every changed shell block with `bash -n` after extracting it or moving it into a script.
 - Validate workflow YAML with `actionlint` when it is available.
 - Run `scripts/new-macos-app.sh` against a temporary destination after changing the macOS app template or generator.
-- Exercise changes from a test tag in a caller repository before moving a stable release tag such as `v1`.
+- Exercise changes from a caller pull request that references the candidate commit SHA before creating the version tag, and before moving a stable release tag such as `v1`.
 - A GitHub release workflow must fail closed: missing signing or notarization credentials must never produce a published release.
 
 ## Security
