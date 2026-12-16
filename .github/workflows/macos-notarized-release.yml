@@ -33,12 +33,12 @@ on:
         default: Release
         type: string
       runner:
-        description: "GitHub-hosted macOS runner label"
+        description: "macOS runner label: a GitHub-hosted image or a self-hosted runner's label"
         required: false
         default: xcode-27
         type: string
       xcode_path:
-        description: "Optional Xcode.app path passed to xcode-select"
+        description: "Optional Xcode.app path, used through DEVELOPER_DIR without changing the machine's selected Xcode"
         required: false
         default: ""
         type: string
@@ -223,7 +223,10 @@ jobs:
               echo "Configured Xcode path does not exist: $XCODE_PATH" >&2
               exit 1
             fi
-            sudo xcode-select --switch "$XCODE_PATH"
+            # DEVELOPER_DIR selects Xcode for this job only; xcode-select would change it for the whole
+            # machine and needs sudo, which a self-hosted runner may not have.
+            export DEVELOPER_DIR="$XCODE_PATH/Contents/Developer"
+            echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
           fi
 
           xcodebuild -version
@@ -437,7 +440,15 @@ jobs:
               -k "$keychain_path"
           fi
 
-          security list-keychains -d user -s "$keychain_path"
+          # Put the signing keychain first and keep the user's own keychains searchable. Replacing the list
+          # would leave a self-hosted runner's login session without its login keychain.
+          search_list=("$keychain_path")
+          while IFS= read -r listed_keychain; do
+            if [[ -n "$listed_keychain" && "$listed_keychain" != "$keychain_path" ]]; then
+              search_list+=("$listed_keychain")
+            fi
+          done < <(security list-keychains -d user | sed -E 's/^[[:space:]]*"(.*)"[[:space:]]*$/\1/')
+          security list-keychains -d user -s "${search_list[@]}"
           security set-key-partition-list \
             -S apple-tool:,apple:,codesign: \
             -s \
@@ -536,9 +547,13 @@ jobs:
             fi
 
             installed_profile="$profile_install_dir/$profile_uuid.provisionprofile"
-            cp "$profile_path" "$installed_profile"
+            # A profile's UUID identifies its contents, so one already installed on a self-hosted machine is
+            # the same profile. Use it and leave it in place at cleanup.
+            if [[ ! -e "$installed_profile" ]]; then
+              cp "$profile_path" "$installed_profile"
+              printf '%s\n' "$installed_profile" >> "$profile_manifest"
+            fi
             printf '%s\t%s\n' "$profile_bundle_id" "$profile_uuid" >> "$profile_mapping"
-            printf '%s\n' "$installed_profile" >> "$profile_manifest"
             rm -f "$profile_plist"
           done < <(find "$profile_extract_dir" -type f \( -name '*.provisionprofile' -o -name '*.mobileprovision' \) -print0)
 
@@ -1020,8 +1035,22 @@ jobs:
         run: |
           set +e
 
-          if [[ -n "${SIGNING_KEYCHAIN_PATH:-}" && -f "$SIGNING_KEYCHAIN_PATH" ]]; then
-            security delete-keychain "$SIGNING_KEYCHAIN_PATH"
+          if [[ -n "${SIGNING_KEYCHAIN_PATH:-}" ]]; then
+            # Remove only this job's keychain from the search list, so a release running at the same time on
+            # another runner of this machine keeps its own keychain.
+            search_list=()
+            while IFS= read -r listed_keychain; do
+              if [[ -n "$listed_keychain" && "$listed_keychain" != "$SIGNING_KEYCHAIN_PATH" ]]; then
+                search_list+=("$listed_keychain")
+              fi
+            done < <(security list-keychains -d user | sed -E 's/^[[:space:]]*"(.*)"[[:space:]]*$/\1/')
+            if [[ "${#search_list[@]}" -gt 0 ]]; then
+              security list-keychains -d user -s "${search_list[@]}"
+            fi
+
+            if [[ -f "$SIGNING_KEYCHAIN_PATH" ]]; then
+              security delete-keychain "$SIGNING_KEYCHAIN_PATH"
+            fi
           fi
 
           if [[ -n "${DEVELOPER_ID_PROFILE_MANIFEST_PATH:-}" && -f "$DEVELOPER_ID_PROFILE_MANIFEST_PATH" ]]; then

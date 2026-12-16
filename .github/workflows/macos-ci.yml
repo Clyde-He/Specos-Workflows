@@ -12,7 +12,7 @@ on:
         required: true
         type: string
       runners:
-        description: "JSON array of GitHub-hosted macOS runner labels, one build per Xcode; add macos-26 only if the app must still build with Xcode 26"
+        description: "JSON array of macOS runner labels, GitHub-hosted images or self-hosted runners' labels, one build per Xcode; add macos-26 only if the app must still build with Xcode 26"
         required: false
         default: '["xcode-27"]'
         type: string
