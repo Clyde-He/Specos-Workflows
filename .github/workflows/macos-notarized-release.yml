@@ -212,7 +212,7 @@ jobs:
               ;;
           esac
 
-          if ! find . -path "*/xcshareddata/xcschemes/$SCHEME.xcscheme" -print -quit | grep -q .; then
+          if [[ -z "$(find . -path "*/xcshareddata/xcschemes/$SCHEME.xcscheme" -print -quit)" ]]; then
             echo "Shared scheme not found: $SCHEME.xcscheme" >&2
             echo "Mark the scheme as Shared in Xcode and commit it before releasing." >&2
             exit 1
