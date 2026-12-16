@@ -249,14 +249,20 @@ The machine has to provide what GitHub's images preinstall:
 
 - An Xcode selected with `xcode-select`, with its license accepted. The release can use another installed Xcode through `xcode_path`.
 - The Metal toolchain, installed with `xcodebuild -downloadComponent MetalToolchain`, when the app or one of its Swift packages compiles Metal source. CI has no step that downloads it.
+- GitHub CLI (`gh`) on the runner's `PATH`, which the release uses to publish. CI does not use it, so a passing CI run does not show that it is there; the release checks for it before building.
 - The tools that the caller's `setup_script` uses.
 - The runner running as a LaunchAgent in a logged-in user session, not as a LaunchDaemon, so tests and code signing can reach the user's session and keychains.
 
-On a machine that persists between jobs, the release leaves the machine as it found it:
+On a machine that persists between jobs, the release keeps its changes to the job:
 
 - `xcode_path` selects Xcode through `DEVELOPER_DIR` for the job only, so the machine's selected Xcode stays unchanged and the job needs no `sudo`.
-- The temporary signing keychain goes first in the user's keychain search list, and cleanup removes only that keychain, so the login keychain stays searchable and a release running at the same time on another runner keeps its own. The login keychain should not contain a `Developer ID Application` identity for the same team, which can make signing fail as ambiguous.
+- The temporary signing keychain goes first in the user's keychain search list, and cleanup deletes it, which also removes it from the list; the login keychain stays searchable throughout. The release fails unless that keychain holds a valid `Developer ID Application` identity for the team.
 - Developer ID provisioning profiles that are already installed are used and left in place; cleanup removes only the profiles that the job installed.
+- Profiles that Xcode downloads with `allow_provisioning_updates`, the Metal toolchain and Swift package caches stay on the machine. A runner that is killed before cleanup leaves its keychain entry until that runner's next release.
+
+Run one release at a time on a machine. Every runner on it shares the user's keychain search list, so two releases that overlap can drop or use each other's signing keychain. Keep other identities for the same team, such as another `Developer ID Application` certificate or, with `allow_provisioning_updates`, an `Apple Development` certificate, out of the user's own keychains, or signing can pick one of them or stop at a keychain prompt.
+
+While a release runs, any process of that user can use its unlocked signing keychain, so run only trusted workflows and tools under the runner's account.
 
 ## Create a macOS app repository
 
