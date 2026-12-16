@@ -236,6 +236,13 @@ jobs:
             exit 1
           fi
 
+          # Publishing needs gh. GitHub's images include it, but a self-hosted runner may not, and that would
+          # otherwise fail only after notarization.
+          if ! command -v gh > /dev/null; then
+            echo "GitHub CLI (gh) is required to publish the release; install it on the runner." >&2
+            exit 1
+          fi
+
           tag_commit="$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")"
           head_commit="$(git rev-parse HEAD)"
           if [[ "$tag_commit" != "$head_commit" ]]; then
@@ -408,6 +415,12 @@ jobs:
           keychain_password="$(openssl rand -hex 32)"
 
           echo "::add-mask::$keychain_password"
+          # Register the paths before creating anything, so cleanup finds them if a later command fails or the
+          # job is cancelled.
+          {
+            echo "SIGNING_KEYCHAIN_PATH=$keychain_path"
+            echo "CERTIFICATE_PATH=$certificate_path"
+          } >> "$GITHUB_ENV"
           printf '%s' "$DEVELOPER_ID_CERTIFICATE_BASE64" | base64 --decode -o "$certificate_path"
 
           if [[ "$ALLOW_PROVISIONING_UPDATES" == "true" ]]; then
@@ -417,6 +430,7 @@ jobs:
             fi
 
             development_certificate_path="$RUNNER_TEMP/apple-development.p12"
+            echo "APPLE_DEVELOPMENT_CERTIFICATE_PATH=$development_certificate_path" >> "$GITHUB_ENV"
             printf '%s' "$APPLE_DEVELOPMENT_CERTIFICATE_BASE64" |
               base64 --decode -o "$development_certificate_path"
           fi
@@ -441,13 +455,15 @@ jobs:
           fi
 
           # Put the signing keychain first and keep the user's own keychains searchable. Replacing the list
-          # would leave a self-hosted runner's login session without its login keychain.
+          # would leave a self-hosted runner's login session without its login keychain. Reading the list into
+          # a variable first stops the job if the read fails, instead of writing a list without them.
+          current_search_list="$(security list-keychains -d user)"
           search_list=("$keychain_path")
           while IFS= read -r listed_keychain; do
             if [[ -n "$listed_keychain" && "$listed_keychain" != "$keychain_path" ]]; then
               search_list+=("$listed_keychain")
             fi
-          done < <(security list-keychains -d user | sed -E 's/^[[:space:]]*"(.*)"[[:space:]]*$/\1/')
+          done < <(sed -E 's/^[[:space:]]*"(.*)"[[:space:]]*$/\1/' <<< "$current_search_list")
           security list-keychains -d user -s "${search_list[@]}"
           security set-key-partition-list \
             -S apple-tool:,apple:,codesign: \
@@ -455,16 +471,13 @@ jobs:
             -k "$keychain_password" \
             "$keychain_path"
 
-          security find-identity -v -p codesigning "$keychain_path"
-
-          {
-            echo "SIGNING_KEYCHAIN_PATH=$keychain_path"
-            echo "SIGNING_KEYCHAIN_PASSWORD=$keychain_password"
-            echo "CERTIFICATE_PATH=$certificate_path"
-          } >> "$GITHUB_ENV"
-
-          if [[ -n "$development_certificate_path" ]]; then
-            echo "APPLE_DEVELOPMENT_CERTIFICATE_PATH=$development_certificate_path" >> "$GITHUB_ENV"
+          # The user's keychains stay searchable, so without this check an expired or wrong certificate could let
+          # Xcode sign with another identity from them.
+          signing_identities="$(security find-identity -v -p codesigning "$keychain_path")"
+          printf '%s\n' "$signing_identities"
+          if ! grep -qE "\"Developer ID Application: .*\\($APPLE_TEAM_ID\\)\"" <<< "$signing_identities"; then
+            echo "The Developer ID certificate has no valid Developer ID Application identity for team $APPLE_TEAM_ID." >&2
+            exit 1
           fi
 
       - name: Install Developer ID provisioning profiles
@@ -484,6 +497,16 @@ jobs:
           profile_manifest="$RUNNER_TEMP/developer-id-profile-manifest.txt"
           user_home="$(dscl . -read "/Users/$USER" NFSHomeDirectory | awk '{print $2}')"
           profile_install_dir="$user_home/Library/Developer/Xcode/UserData/Provisioning Profiles"
+
+          # Register the paths before installing anything, so cleanup removes the profiles already installed if
+          # a later one fails validation.
+          {
+            echo "DEVELOPER_ID_PROFILE_ARCHIVE_PATH=$profile_archive"
+            echo "DEVELOPER_ID_PROFILE_EXTRACT_DIR=$profile_extract_dir"
+            echo "DEVELOPER_ID_PROFILE_INSTALL_DIR=$profile_install_dir"
+            echo "DEVELOPER_ID_PROFILE_MAPPING_PATH=$profile_mapping"
+            echo "DEVELOPER_ID_PROFILE_MANIFEST_PATH=$profile_manifest"
+          } >> "$GITHUB_ENV"
 
           printf '%s' "$DEVELOPER_ID_PROVISIONING_PROFILES_BASE64" |
             base64 --decode -o "$profile_archive"
@@ -561,14 +584,6 @@ jobs:
             echo "Developer ID provisioning profile archive contained no profiles." >&2
             exit 1
           fi
-
-          {
-            echo "DEVELOPER_ID_PROFILE_ARCHIVE_PATH=$profile_archive"
-            echo "DEVELOPER_ID_PROFILE_EXTRACT_DIR=$profile_extract_dir"
-            echo "DEVELOPER_ID_PROFILE_INSTALL_DIR=$profile_install_dir"
-            echo "DEVELOPER_ID_PROFILE_MAPPING_PATH=$profile_mapping"
-            echo "DEVELOPER_ID_PROFILE_MANIFEST_PATH=$profile_manifest"
-          } >> "$GITHUB_ENV"
 
       - name: Prepare App Store Connect authentication key
         env:
@@ -1035,22 +1050,9 @@ jobs:
         run: |
           set +e
 
-          if [[ -n "${SIGNING_KEYCHAIN_PATH:-}" ]]; then
-            # Remove only this job's keychain from the search list, so a release running at the same time on
-            # another runner of this machine keeps its own keychain.
-            search_list=()
-            while IFS= read -r listed_keychain; do
-              if [[ -n "$listed_keychain" && "$listed_keychain" != "$SIGNING_KEYCHAIN_PATH" ]]; then
-                search_list+=("$listed_keychain")
-              fi
-            done < <(security list-keychains -d user | sed -E 's/^[[:space:]]*"(.*)"[[:space:]]*$/\1/')
-            if [[ "${#search_list[@]}" -gt 0 ]]; then
-              security list-keychains -d user -s "${search_list[@]}"
-            fi
-
-            if [[ -f "$SIGNING_KEYCHAIN_PATH" ]]; then
-              security delete-keychain "$SIGNING_KEYCHAIN_PATH"
-            fi
+          # Deleting the keychain also removes it from the user's search list and leaves the other entries.
+          if [[ -n "${SIGNING_KEYCHAIN_PATH:-}" && -f "$SIGNING_KEYCHAIN_PATH" ]]; then
+            security delete-keychain "$SIGNING_KEYCHAIN_PATH"
           fi
 
           if [[ -n "${DEVELOPER_ID_PROFILE_MANIFEST_PATH:-}" && -f "$DEVELOPER_ID_PROFILE_MANIFEST_PATH" ]]; then
@@ -1073,3 +1075,7 @@ jobs:
             "$RUNNER_TEMP"/developer-id-profile-*.plist \
             "$RUNNER_TEMP"/AuthKey_*.p8 \
             "${GIT_CONFIG_GLOBAL:-}"
+
+          if [[ -n "${DEVELOPER_ID_PROFILE_EXTRACT_DIR:-}" ]]; then
+            rm -rf "$DEVELOPER_ID_PROFILE_EXTRACT_DIR"
+          fi
