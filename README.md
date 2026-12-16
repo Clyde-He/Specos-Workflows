@@ -33,7 +33,7 @@ permissions:
 
 jobs:
   release:
-    uses: Clyde-He/Specos-Workflows/.github/workflows/macos-notarized-release.yml@v1.7.0
+    uses: Clyde-He/Specos-Workflows/.github/workflows/macos-notarized-release.yml@v1.8.0
     with:
       app_name: Example App
       project_path: Example App.xcodeproj
@@ -58,7 +58,7 @@ Before archiving, it runs the tag's tests with the Xcode that builds the release
 
 The caller must grant `contents: write`; a reusable workflow cannot elevate the caller's token permissions.
 
-The workflow builds on GitHub's `xcode-27` runner and requires Xcode 27, so a release is built with the macOS 27 SDK. That runner image is still a GitHub preview. A caller that must stay on Xcode 26 can set:
+The workflow builds on GitHub's `xcode-27` runner and requires Xcode 27, so a release is built with the macOS 27 SDK. That runner image is still a GitHub preview; to build on your own Mac instead, see [Self-hosted runners](#self-hosted-runners). A caller that must stay on Xcode 26 can set:
 
 ```yaml
       runner: macos-26
@@ -220,7 +220,7 @@ concurrency:
 
 jobs:
   build:
-    uses: Clyde-He/Specos-Workflows/.github/workflows/macos-ci.yml@v1.7.0
+    uses: Clyde-He/Specos-Workflows/.github/workflows/macos-ci.yml@v1.8.0
     with:
       project_path: Example App.xcodeproj
       scheme: Example App
@@ -240,6 +240,23 @@ On each runner in `runners`, the workflow builds the Debug configuration and run
 | `setup_script` | none | Executable script, relative to the repository root, that prepares untracked build inputs; runs before package resolution with `GH_TOKEN` set |
 
 Pass `swift_package_token` under `secrets` when the app depends on private Swift packages. A repository that needs more than this adds its own jobs beside `build` in the same caller workflow.
+
+## Self-hosted runners
+
+Both workflows can run on your own Mac. Register a runner in each caller repository with a label of your choice, such as `specos-xcode-27`, then pass it to CI as `runners: '["specos-xcode-27"]'` and to the release as `runner: specos-xcode-27`. Use self-hosted runners only for private repositories: in a public repository, a pull request from a fork would run its code on your machine.
+
+The machine has to provide what GitHub's images preinstall:
+
+- An Xcode selected with `xcode-select`, with its license accepted. The release can use another installed Xcode through `xcode_path`.
+- The Metal toolchain, installed with `xcodebuild -downloadComponent MetalToolchain`, when the app or one of its Swift packages compiles Metal source. CI has no step that downloads it.
+- The tools that the caller's `setup_script` uses.
+- The runner running as a LaunchAgent in a logged-in user session, not as a LaunchDaemon, so tests and code signing can reach the user's session and keychains.
+
+On a machine that persists between jobs, the release leaves the machine as it found it:
+
+- `xcode_path` selects Xcode through `DEVELOPER_DIR` for the job only, so the machine's selected Xcode stays unchanged and the job needs no `sudo`.
+- The temporary signing keychain goes first in the user's keychain search list, and cleanup removes only that keychain, so the login keychain stays searchable and a release running at the same time on another runner keeps its own. The login keychain should not contain a `Developer ID Application` identity for the same team, which can make signing fail as ambiguous.
+- Developer ID provisioning profiles that are already installed are used and left in place; cleanup removes only the profiles that the job installed.
 
 ## Create a macOS app repository
 
